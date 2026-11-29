@@ -713,8 +713,8 @@ def test_254_character_helper_runs_a_full_knx_cycle():
     assert world.errors == []
 
 
-@pytest.mark.parametrize("trigger_id", ["t_open_1", "t_close_1", "t_recovery"])
-def test_too_small_helper_skips_only_knx_handling_and_warns_once(trigger_id):
+@pytest.mark.parametrize("trigger_id", ["t_open_1", "t_close_1", "t_recovery", "t_knx_rearm"])
+def test_too_small_helper_skips_only_knx_handling_and_warns_on_start_or_reload_only(trigger_id):
     world = _too_small_world()
     values = world.context(SimpleNamespace(id=trigger_id))
     assert values["knx_helper_too_small"] is True
@@ -722,8 +722,10 @@ def test_too_small_helper_skips_only_knx_handling_and_warns_once(trigger_id):
     assert values["knx_ventilation_hold"] is False
     assert values["is_paused"] is False
     world.invoke(find_alias(CCA["actions"], SKIP_ALIAS), SimpleNamespace(id=trigger_id))
-    assert [e["level"] for e in world.errors] == ["warning"]
-    assert "240" in world.errors[0]["message"]
+    expected = ["warning"] if trigger_id == "t_knx_rearm" else []
+    assert [e["level"] for e in world.errors] == expected
+    if expected:
+        assert "240" in world.errors[0]["message"]
     assert world.condition(ALIASES["knx_helper_repair_guard"], values) is True
     assert world.condition(ALIASES["knx_drive_guard"], values) is True
 

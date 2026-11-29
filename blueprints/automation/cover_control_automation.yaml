@@ -5246,7 +5246,7 @@ actions:
   - alias: 'KNX ventilation: helper too small, KNX handling skipped'
     if: "{{ knx_helper_too_small }}"
     then:
-      - if: "{{ trigger.id | default('') is not match('^t_knx_') }}"
+      - if: "{{ trigger.id | default('') == 't_knx_rearm' }}"
         then:
           - action: system_log.write
             data:
