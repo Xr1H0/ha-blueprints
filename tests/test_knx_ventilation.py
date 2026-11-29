@@ -1000,6 +1000,18 @@ def test_resume_manual_override_blocks_without_a_force():
     assert world.positions == []
 
 
+@pytest.mark.parametrize("age,logs", [(300, False), (601, True)])
+def test_persistently_unavailable_contact_logs_after_the_grace_period(age, logs):
+    world = World(base="opn")
+    world.begin_cycle()
+    world.event("binary_sensor.window", "unavailable", 132)
+    world.release(at=132 + age)
+    assert world.helper["win"] == "knx"
+    assert bool(world.errors) is logs
+    if logs:
+        assert world.errors[0]["message"].count("status helper.") == 1
+
+
 def test_live_guard_blocks_reopen_and_refreshes_position_before_dispatch():
     world = World(base="opn")
     values = world.context()

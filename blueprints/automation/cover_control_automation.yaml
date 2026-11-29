@@ -5318,11 +5318,12 @@ actions:
                   drive_plan:
                     run: false
               - *apply_transition
-          # Existing entities that are briefly unavailable/unknown (e.g. KNX tunnel reconnect) are transient: hold silently
+          # Existing entities that are briefly unavailable/unknown (e.g. KNX tunnel reconnect) are transient: hold silently for 10 minutes, then log
           - if: >-
               {% set ents = [blind] + ([contact_window_opened, contact_window_tilted] | reject('equalto', []) | list) %}
               {% set ns = namespace(transient=false) %}
-              {% for e in ents %}{% if states[e] is not none and states(e) in ['unavailable', 'unknown'] %}{% set ns.transient = true %}{% endif %}{% endfor %}
+              {% for e in ents %}{% if states[e] is not none and states(e) in ['unavailable', 'unknown']
+                 and as_timestamp(now()) - as_timestamp(states[e].last_changed, 0) < 600 %}{% set ns.transient = true %}{% endif %}{% endfor %}
               {{ not ns.transient }}
             then:
               - action: system_log.write
@@ -5330,7 +5331,7 @@ actions:
                   level: error
                   logger: blueprints.hvorragend.cca
                   message: >-
-                    KNX ventilation remains held: invalid/missing contact, cover, position or status helper
+                    KNX ventilation remains held: invalid/missing contact, cover, position or status helper.
                     Cover={{ blind }}; contacts={{ [contact_window_opened, contact_window_tilted] }};
                     cover_state={{ states(blind) }}; position={{ current_position }}; helper={{ cover_status_helper }}.
                     No CCA movement dispatched.
