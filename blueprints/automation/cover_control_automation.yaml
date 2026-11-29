@@ -1,10 +1,12 @@
 blueprint:
-  name: "Cover Control Automation (CCA)"
+  name: "Cover Control Automation (CCA) - Integrated KNX Ventilation"
   description: |
     # ⭐ Cover Control Automation (CCA) ⭐
+    🍴 **Xr1h0 fork** of [hvorragend's CCA](https://github.com/hvorragend/ha-blueprints): adds opt-in KNX-controlled ventilation and manual counter-move detection. [Fork README & changelog](https://github.com/Xr1H0/ha-blueprints/tree/Xr1h0) · fork-specific issues go [here](https://github.com/Xr1H0/ha-blueprints/issues), not upstream.
+
     Cover Control Automation is a comprehensive Home Assistant blueprint which automatically manages your window coverings (such as roller shutters and blinds) based on time, the position of the sun, and weather conditions. It adapts intelligently to your preferences, largely eliminating the need for manual adjustments.
 
-    **Version**: 2026.11.17
+    **Version**: 2026.10.23
 
     ### 🔗 Resources & Support
     📢 **Latest Changes**: [Changelog](https://hvorragend.github.io/ha-blueprints/CHANGELOG) | ✨ **Highlights**: [Key Features](https://hvorragend.github.io/ha-blueprints/#key-features)
@@ -16,7 +18,7 @@ blueprint:
     ❤️ **Enjoying my work?** [Buy me a Coffee](https://buymeacoffee.com/herr.vorragend) or tip via [PayPal](https://www.paypal.com/donate/?hosted_button_id=NQE5MFJXAA8BQ). Thank you! 🙌
     <sub>License: Open-source. Attribution and original repo link required for modifications. "Take Control" copies are unsupported.</sub>
 
-  source_url: https://github.com/hvorragend/ha-blueprints/blob/main/blueprints/automation/cover_control_automation.yaml
+  source_url: https://github.com/Xr1H0/ha-blueprints/blob/Xr1h0/blueprints/automation/cover_control_automation.yaml
   domain: automation
   homeassistant:
     min_version: "2025.4.0"
@@ -2783,7 +2785,7 @@ trigger_variables:
 ################################################################################
 
 variables:
-  version: "2026.11.17"
+  version: "2026.10.23"
 
   # KNX ventilation needs the helper to hold its worst-case JSON (250 chars incl. the "k" stamp).
   # A smaller helper disables only the KNX handling for the run, never scheduling or helper repair.

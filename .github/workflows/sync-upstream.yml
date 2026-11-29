@@ -1,0 +1,92 @@
+name: Sync with upstream CCA
+
+# Weekly: merge hvorragend/ha-blueprints main into Xr1h0, run the full test suite,
+# push only when the merge is clean and all tests pass. Otherwise open/update an issue.
+# Merge (not rebase) keeps the public branch free of force-pushes, so Home Assistant
+# installations tracking it via Blueprints Updater never see rewritten history.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Xr1h0
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/hvorragend/ha-blueprints.git
+          git fetch --no-tags upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already contains upstream/main $(git rev-parse --short upstream/main)."
+            echo "UP_TO_DATE=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Merge upstream/main
+        if: env.UP_TO_DATE != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-edit -m "Merge upstream main ($(git rev-parse --short upstream/main))" upstream/main; then
+            git diff --name-only --diff-filter=U > conflicts.txt
+            git merge --abort
+            echo "MERGE_FAILED=true" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: env.UP_TO_DATE != 'true' && env.MERGE_FAILED != 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Run test suite
+        if: env.UP_TO_DATE != 'true' && env.MERGE_FAILED != 'true'
+        run: |
+          pip install -q pytest jinja2 pyyaml
+          set +e
+          pytest tests/ -q -p no:cacheprovider > test-output.txt 2>&1
+          status=$?
+          set -e
+          tail -40 test-output.txt
+          if [ "$status" -ne 0 ]; then echo "TESTS_FAILED=true" >> "$GITHUB_ENV"; fi
+
+      - name: Push merged branch
+        if: env.UP_TO_DATE != 'true' && env.MERGE_FAILED != 'true' && env.TESTS_FAILED != 'true'
+        run: git push origin HEAD:Xr1h0
+
+      - name: Open or update issue on failure
+        if: env.MERGE_FAILED == 'true' || env.TESTS_FAILED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          up=$(git rev-parse --short upstream/main)
+          {
+            echo "The automatic merge of hvorragend/ha-blueprints \`main\` ($up) into \`Xr1h0\` was **not pushed**."
+            echo
+            if [ "$MERGE_FAILED" = "true" ]; then echo "**Merge conflict** in:"; sed 's/^/- /' conflicts.txt; echo; fi
+            if [ "$TESTS_FAILED" = "true" ]; then echo "**Tests failed** after the merge:"; echo '```'; tail -30 test-output.txt; echo '```'; echo; fi
+            echo "Resolve locally: \`git fetch upstream && git checkout Xr1h0 && git merge upstream/main\`, fix, run \`pytest tests/\`, push."
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > body.md
+          gh label create upstream-sync --color FBCA04 --description "Automatic upstream sync" --force > /dev/null
+          existing=$(gh issue list --state open --label upstream-sync --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file body.md
+          else
+            gh issue create --title "Upstream sync needs attention (upstream $up)" --label upstream-sync --body-file body.md
+          fi
+          exit 1
