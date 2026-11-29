@@ -828,6 +828,66 @@ def test_settle_timer_is_parked_unless_a_cycle_can_settle():
     assert world.deadline is None
 
 
+def _find_variable(node, name):
+    if isinstance(node, dict):
+        if isinstance(node.get("variables"), dict) and name in node["variables"]:
+            return node["variables"][name]
+        children = node.values()
+    elif isinstance(node, list):
+        children = node
+    else:
+        return None
+    for child in children:
+        found = _find_variable(child, name)
+        if found is not None:
+            return found
+    return None
+
+
+PAUSE_RELEASE = find_alias(CCA["actions"], "Drive to target position after force pause disabled")
+GATE_ALIAS = "Reconciliation: evaluate the target's additional condition"
+
+
+def test_resume_shares_the_target_condition_gate_with_the_force_pause_release():
+    assert find_alias(RESUME, GATE_ALIAS) == find_alias(PAUSE_RELEASE, GATE_ALIAS)
+    assert find_alias(RESUME, GATE_ALIAS) is not None
+
+
+@pytest.mark.parametrize("state", ["lock", "vnt", "shd", "cls", "opn"])
+@pytest.mark.parametrize("force", ["non", "opn", "cls"])
+@pytest.mark.parametrize("closing_owned", [True, False])
+@pytest.mark.parametrize("opening_scheduled", [True, False])
+@pytest.mark.parametrize("condition_ok", [True, False])
+@pytest.mark.parametrize("paused", [True, False])
+def test_resume_and_pause_release_share_the_drive_semantics(
+    state, force, closing_owned, opening_scheduled, condition_ok, paused,
+):
+    pause = _find_variable(PAUSE_RELEASE, "will_drive")
+    knx = _find_variable(RESUME, "knx_will_drive")
+    common = {
+        "target_condition_ok": condition_ok, "is_paused": paused,
+        "closing_target_owned": closing_owned, "is_opening_scheduled": opening_scheduled,
+        "helper_state_manual": False, "override_flags": {"ventilation": False},
+        "resume_state": state, "reconcile_state": state,
+        "helper_state_force": force, "live_force": force,
+    }
+    world = World()
+    assert world.render(knx, common) is world.render(pause, common)
+
+
+@pytest.mark.parametrize("state,expected", [("lock", True), ("opn", False), ("cls", False), ("vnt", False)])
+def test_resume_keeps_the_manual_override_lockout_clause(state, expected):
+    knx = _find_variable(RESUME, "knx_will_drive")
+    values = {
+        "target_condition_ok": True, "is_paused": False, "closing_target_owned": True,
+        "is_opening_scheduled": True, "helper_state_manual": True,
+        "override_flags": {"ventilation": True}, "reconcile_state": state, "live_force": "non",
+    }
+    assert World().render(knx, values) is expected
+    values["helper_state_manual"] = False
+    assert World().render(knx, values) is True
+
+
 def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():
     world = World(base="opn", manual=1)
     world.variable_overrides["ignore_after_manual_config"] = ["ignore_ventilation_after_manual"]

@@ -6520,42 +6520,48 @@ actions:
           state_targets: *state_targets
           closing_target_owned: *closing_target_owned
           knx_resume_state: "{{ effective_state }}"
-          knx_target_condition_ok: false
+          reconcile_state: "{{ effective_state }}"
       - *knx_status
       - condition: template
         value_template: "{{ knx_ready }}"
-      - choose:
-          - alias: "KNX resume: ventilation target condition"
+      # Shared with the Force Pause release (BRANCH 8a) and the other reconciliation handlers
+      - &target_condition_gate
+        alias: "Reconciliation: evaluate the target's additional condition"
+        choose:
+          - alias: "Reconciliation condition: ventilation or lockout"
             conditions:
-              - "{{ knx_resume_state in ['lock', 'vnt'] }}"
+              - "{{ reconcile_state in ['lock', 'vnt'] }}"
               - &auto_ventilate_condition_check
                 condition: !input auto_ventilate_condition
             sequence:
               - variables:
-                  knx_target_condition_ok: true
-          - alias: "KNX resume: opening target condition"
+                  target_condition_ok: true
+          - alias: "Reconciliation condition: opening"
             conditions:
-              - "{{ knx_resume_state == 'opn' }}"
+              - "{{ reconcile_state == 'opn' }}"
               - &auto_up_condition_check
                 condition: !input auto_up_condition
             sequence:
               - variables:
-                  knx_target_condition_ok: true
-          - alias: "KNX resume: closing target condition"
+                  target_condition_ok: true
+          - alias: "Reconciliation condition: closing"
             conditions:
-              - "{{ knx_resume_state == 'cls' }}"
+              - "{{ reconcile_state == 'cls' }}"
               - &auto_down_condition_check
                 condition: !input auto_down_condition
             sequence:
               - variables:
-                  knx_target_condition_ok: true
-          - alias: "KNX resume: shading target condition"
+                  target_condition_ok: true
+          - alias: "Reconciliation condition: shading"
             conditions:
-              - "{{ knx_resume_state == 'shd' }}"
+              - "{{ reconcile_state == 'shd' }}"
               - condition: !input auto_shading_start_condition
             sequence:
               - variables:
-                  knx_target_condition_ok: true
+                  target_condition_ok: true
+        default:
+          - variables:
+              target_condition_ok: false
       - variables:
           knx_releasing: true
           update_values:
@@ -6568,11 +6574,17 @@ actions:
       - variables:
           knx_releasing: false
           is_paused: "{{ force_pause != [] and states(force_pause) in ['on', 'true'] }}"
+          # Same ownership clauses as the Force Pause release (BRANCH 8a). The force term reads
+          # live_force because helper_json.frc was replaced by it above, so effective_state used
+          # it too; the release reads helper_state_force for the same reason. The manual-override
+          # clause is KNX-only, and lockout still wins over it. Parity: tests/test_knx_ventilation.py
           knx_will_drive: >-
-            {{ knx_target_condition_ok and not is_paused
-            and (knx_resume_state != 'opn' or is_opening_scheduled or live_force == 'opn')
-            and (knx_resume_state != 'cls' or closing_target_owned or live_force == 'cls')
-            and (knx_resume_state == 'lock' or not (helper_state_manual and override_flags.ventilation)) }}
+            {{ target_condition_ok and not is_paused and
+               (reconcile_state != 'cls' or closing_target_owned or
+                live_force == 'cls') and
+               (reconcile_state != 'opn' or is_opening_scheduled or
+                live_force == 'opn') and
+               (reconcile_state == 'lock' or not (helper_state_manual and override_flags.ventilation)) }}
       - variables:
           drive_plan: "{{ dict(state_targets[knx_resume_state], run=knx_will_drive) }}"
           update_values: {}
@@ -8702,40 +8714,7 @@ actions:
               resume_state: "{{ effective_state if effective_state in ['lock', 'vnt', 'shd', 'cls'] else 'opn' }}"
               reconcile_state: "{{ resume_state }}"
               log_extra: "force pause disabled; resuming to {{ resume_state }}"
-          - &target_condition_gate
-            alias: "Reconciliation: evaluate the target's additional condition"
-            choose:
-              - alias: "Reconciliation condition: ventilation or lockout"
-                conditions:
-                  - "{{ reconcile_state in ['lock', 'vnt'] }}"
-                  - *auto_ventilate_condition_check
-                sequence:
-                  - variables:
-                      target_condition_ok: true
-              - alias: "Reconciliation condition: opening"
-                conditions:
-                  - "{{ reconcile_state == 'opn' }}"
-                  - *auto_up_condition_check
-                sequence:
-                  - variables:
-                      target_condition_ok: true
-              - alias: "Reconciliation condition: closing"
-                conditions:
-                  - "{{ reconcile_state == 'cls' }}"
-                  - *auto_down_condition_check
-                sequence:
-                  - variables:
-                      target_condition_ok: true
-              - alias: "Reconciliation condition: shading"
-                conditions:
-                  - "{{ reconcile_state == 'shd' }}"
-                  - *auto_shading_start_condition_check
-                sequence:
-                  - variables:
-                      target_condition_ok: true
-            default:
-              - variables:
-                  target_condition_ok: false
+          - *target_condition_gate
           - variables:
               # The 'cls' target is closing-owned (#673 mirror) and the 'opn'
               # target is opening-owned (#695): an 'opn' that only exists as the
