@@ -4454,7 +4454,7 @@ conditions:
   - or:
       - "{{ trigger.to_state is not defined }}" # for "trigger: time"-Trigger
       - "{{ trigger.to_state is defined and trigger.to_state.state not in invalid_states }}" # The following values are not valid to trigger
-      - "{{ is_knx_ventilation }}" # KNX hold validates its own feedback
+      - "{{ is_knx_ventilation and trigger.id | default('') is match('^t_knx_') }}" # KNX triggers: the hold validates its own feedback
   # State-critical entities must be usable, not just the triggering one. An entity that is
   # not in the state machine at all (disabled in the UI, or deleted) is deliberately NOT
   # blocked here: states() reports 'unknown' for it exactly like a dropout, but it will never
@@ -4468,11 +4468,11 @@ conditions:
       {% for entity in critical_entities if states[entity] is not none %}
         {% if states(entity) in invalid_states %}{% set ns.ready = false %}{% endif %}
       {% endfor %}
-      {{ is_knx_ventilation or ns.ready }}
+      {{ ns.ready or (is_knx_ventilation and trigger.id | default('') is match('^t_knx_')) }}
   # Only an unavailable helper blocks (its stored value is intact, just not loaded yet).
   # An unknown/empty/corrupt helper must pass, so the init step can rewrite it.
   - condition: template
-    value_template: "{{ is_knx_ventilation or cover_status_helper == [] or states(cover_status_helper) != 'unavailable' }}"
+    value_template: "{{ cover_status_helper == [] or states(cover_status_helper) != 'unavailable' or (is_knx_ventilation and trigger.id | default('') is match('^t_knx_')) }}"
   - condition: template # Stateless window contact: only blocks while its invalid read ("off") contradicts the last known window state
     value_template: >-
       {% set helper = states(cover_status_helper) if cover_status_helper != [] else 'unavailable' %}
@@ -4481,7 +4481,7 @@ conditions:
       {% set contact_missing = is_ventilation_enabled and (
            (contact_window_opened != [] and states(contact_window_opened) in invalid_states and last_window_open) or
            (contact_window_tilted != [] and states(contact_window_tilted) in invalid_states)) %}
-      {{ is_knx_ventilation or last_window_closed or not contact_missing or
+      {{ (is_knx_ventilation and trigger.id | default('') is match('^t_knx_')) or last_window_closed or not contact_missing or
          trigger.id | default('') in ['t_contact_opened_changed', 't_contact_tilted_changed',
                                       't_manual_position', 't_manual_tilt'] }}
   - condition: template

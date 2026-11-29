@@ -119,8 +119,10 @@ def _env(entity_states: dict | None = None, last_changed: dict | None = None,
 # []), which is the state every test that predates it assumes. Supplying it here keeps those
 # tests strict about every OTHER variable. test_instance_active.py passes them explicitly.
 _HANDOVER_OFF = {"instance_active": [], "instance_activated": False,
-                 # Existing recovery scenarios exercise standard CCA ventilation.
+                 # Every scenario runs twice (see the knx_mode fixture); the KNX bypass is
+                 # limited to t_knx_* triggers, so a normal trigger must see the same gates.
                  "is_knx_ventilation": False,
+                 "trigger": types.SimpleNamespace(id="t_recovery"),
                  "instance_active_value": "",
                  "instance_active_on_states": ["on", "true"],
                  "midnight_reset_missed": False,
@@ -133,6 +135,14 @@ _HANDOVER_OFF = {"instance_active": [], "instance_activated": False,
                  "closing_target_owned": True,
                  # #713 baseline: an owned opening target, no hold
                  "opening_ownership_hold": False}
+
+
+@pytest.fixture(autouse=True, params=[False, True], ids=["std", "knx"])
+def knx_mode(request):
+    """Run the whole recovery suite with and without 'Ventilation controlled by KNX'."""
+    _HANDOVER_OFF["is_knx_ventilation"] = request.param
+    yield request.param
+    _HANDOVER_OFF["is_knx_ventilation"] = False
 
 
 def _render(template_str: str, entity_states: dict | None = None, last_changed: dict | None = None,
@@ -494,6 +504,78 @@ class TestContactGate:
 
     def test_ventilation_disabled_ignores_contacts(self):
         assert self._run(contact_state="unavailable", win="opn", vent=False) is True
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# KNX mode: the global-gate bypass is limited to the t_knx_* triggers
+# ════════════════════════════════════════════════════════════════════════════
+class TestKnxBypassScope:
+    NORMAL = ["t_recovery", "t_open_1", "t_close_1", "t_force_enabled", "t_manual_position"]
+    KNX = ["t_knx_contact", "t_knx_feedback", "t_knx_settle", "t_knx_rearm"]
+
+    @staticmethod
+    def _to_state_filter():
+        node = next(c for c in BP["conditions"] if isinstance(c, dict) and "or" in c)
+        return node["or"]
+
+    def _filter_passes(self, trigger_id, to_state, knx):
+        trigger = types.SimpleNamespace(id=trigger_id, to_state=types.SimpleNamespace(state=to_state))
+        return any(_render_bool(c, trigger=trigger, is_knx_ventilation=knx, invalid_states=INVALID_STATES)
+                   for c in self._to_state_filter())
+
+    @pytest.mark.parametrize("trigger_id", NORMAL)
+    @pytest.mark.parametrize("sensor_state", ["unavailable", "unknown"])
+    def test_invalid_trigger_state_is_dropped_for_normal_triggers(self, trigger_id, sensor_state):
+        assert self._filter_passes(trigger_id, sensor_state, knx=True) is False
+        assert self._filter_passes(trigger_id, sensor_state, knx=False) is False
+
+    @pytest.mark.parametrize("trigger_id", KNX)
+    def test_invalid_trigger_state_passes_for_knx_triggers_only_in_knx_mode(self, trigger_id):
+        assert self._filter_passes(trigger_id, "unavailable", knx=True) is True
+        assert self._filter_passes(trigger_id, "unavailable", knx=False) is False
+
+    @pytest.mark.parametrize("trigger_id", NORMAL)
+    @pytest.mark.parametrize("entity", ["cover.x", "sensor.resident", "input_boolean.force", "sensor.shading"])
+    def test_unavailable_critical_entity_blocks_normal_triggers_in_knx_mode(self, trigger_id, entity):
+        gate = _condition("critical_entities")
+        assert _render_bool(gate, {entity: "unavailable"}, critical_entities=[entity],
+                            invalid_states=INVALID_STATES, is_knx_ventilation=True,
+                            trigger=types.SimpleNamespace(id=trigger_id)) is False
+
+    @pytest.mark.parametrize("trigger_id", KNX)
+    def test_unavailable_critical_entity_passes_knx_triggers(self, trigger_id):
+        gate = _condition("critical_entities")
+        assert _render_bool(gate, {"cover.x": "unavailable"}, critical_entities=["cover.x"],
+                            invalid_states=INVALID_STATES, is_knx_ventilation=True,
+                            trigger=types.SimpleNamespace(id=trigger_id)) is True
+
+    @pytest.mark.parametrize("trigger_id", NORMAL)
+    def test_unavailable_helper_blocks_normal_triggers_in_knx_mode(self, trigger_id):
+        gate = _condition("cover_status_helper == [] or states(cover_status_helper)")
+        assert _render_bool(gate, {"input_text.h": "unavailable"}, cover_status_helper="input_text.h",
+                            is_knx_ventilation=True,
+                            trigger=types.SimpleNamespace(id=trigger_id)) is False
+
+    @pytest.mark.parametrize("trigger_id", KNX)
+    def test_unavailable_helper_passes_knx_triggers(self, trigger_id):
+        gate = _condition("cover_status_helper == [] or states(cover_status_helper)")
+        assert _render_bool(gate, {"input_text.h": "unavailable"}, cover_status_helper="input_text.h",
+                            is_knx_ventilation=True,
+                            trigger=types.SimpleNamespace(id=trigger_id)) is True
+
+    @pytest.mark.parametrize(("trigger_id", "passes"),
+                             [(t, False) for t in NORMAL if t != "t_manual_position"]
+                             + [("t_manual_position", True)] + [(t, True) for t in KNX])
+    def test_stateless_tilted_contact_gate(self, trigger_id, passes):
+        helper = '{"bas":"opn","shd":0,"pnd":"non","win":"opn","frc":"non","res":0,"man":0,"v":6}'
+        assert _render_bool(
+            _condition("last_window_closed"),
+            {"input_text.h": helper, "binary_sensor.opened": "off", "binary_sensor.tilted": "unavailable"},
+            cover_status_helper="input_text.h", contact_window_opened="binary_sensor.opened",
+            contact_window_tilted="binary_sensor.tilted", is_ventilation_enabled=True,
+            invalid_states=INVALID_STATES, is_knx_ventilation=True,
+            trigger=types.SimpleNamespace(id=trigger_id),
+        ) is passes
 
 
 # ════════════════════════════════════════════════════════════════════════════
