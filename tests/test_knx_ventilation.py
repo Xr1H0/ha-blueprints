@@ -980,6 +980,26 @@ def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():
     assert world.helper["win"] == "cls"
 
 
+def test_resume_drives_to_an_active_force_despite_the_manual_override():
+    world = World(base="opn", manual=1)
+    world.variable_overrides.update(
+        ignore_after_manual_config=["ignore_ventilation_after_manual"],
+        auto_down_force="input_boolean.force_close",
+    )
+    world.begin_cycle()
+    world.put("input_boolean.force_close", "on", at=110)
+    world.release()
+    assert world.positions == [0]
+
+
+def test_resume_manual_override_blocks_without_a_force():
+    world = World(base="opn", manual=1)
+    world.variable_overrides["ignore_after_manual_config"] = ["ignore_ventilation_after_manual"]
+    world.begin_cycle()
+    world.release()
+    assert world.positions == []
+
+
 def test_live_guard_blocks_reopen_and_refreshes_position_before_dispatch():
     world = World(base="opn")
     values = world.context()

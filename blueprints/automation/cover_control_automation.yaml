@@ -6588,7 +6588,8 @@ actions:
                 live_force == 'cls') and
                (reconcile_state != 'opn' or is_opening_scheduled or
                 live_force == 'opn') and
-               (reconcile_state == 'lock' or not (helper_state_manual and override_flags.ventilation)) }}
+               (reconcile_state == 'lock' or live_force != 'non' or
+                not (helper_state_manual and override_flags.ventilation)) }}
       - variables:
           drive_plan: "{{ dict(state_targets[knx_resume_state], run=knx_will_drive) }}"
           update_values: {}
