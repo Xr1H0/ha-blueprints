@@ -943,6 +943,32 @@ def test_knx_trigger_flags_follow_the_option_and_the_normal_contact_triggers_do_
     assert "is_knx_ventilation" not in json.dumps(CCA["triggers"])
 
 
+def test_early_settle_fire_rearms_instead_of_leaving_the_hold():
+    world = World(base="opn")
+    world.begin_cycle()
+    world.restore()
+    assert world.deadline == world.start + 160
+    world.put("cover.test", "closed", at=155, attributes={"current_position": 0, "other": 1})
+    world.release(at=160)
+    assert world.positions == []
+    assert world.helper["win"] == "knx"
+    assert world.deadline is not None and world.deadline >= world.start + 165
+    world.release()
+    assert world.positions == [100]
+    assert world.helper["win"] == "cls"
+
+
+def test_early_settle_fire_while_moving_does_not_rearm():
+    world = World(base="opn")
+    world.begin_cycle()
+    world.restore()
+    world.put("cover.test", "closing", at=158, attributes={"current_position": 40})
+    writes = len(world.helper_writes)
+    world.release(at=160)
+    assert len(world.helper_writes) == writes
+    assert world.helper["win"] == "knx"
+
+
 def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():
     world = World(base="opn", manual=1)
     world.variable_overrides["ignore_after_manual_config"] = ["ignore_ventilation_after_manual"]

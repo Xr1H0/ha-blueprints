@@ -5349,6 +5349,9 @@ actions:
           - stop: "KNX ventilation: state synchronized, settle timer re-armed if pending"
       - if: "{{ trigger.id | default('') == 't_knx_settle' and not knx_resume_requested }}"
         then:
+          # Early fire (e.g. an attribute update that no trigger watches): re-arm, never while moving
+          - if: "{{ knx_live_pending and knx_fb.ok and not knx_fb.moving }}"
+            then: *knx_hold_write
           - stop: "KNX ventilation: no pending ready cycle"
 
   # ════════════════════════════════════════════════════════════════════════════
