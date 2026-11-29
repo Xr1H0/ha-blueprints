@@ -5268,15 +5268,22 @@ actions:
                   drive_plan:
                     run: false
               - *apply_transition
-          - action: system_log.write
-            data:
-              level: error
-              logger: blueprints.hvorragend.cca
-              message: >-
-                KNX ventilation remains held: invalid/missing contact, cover, position or status helper
-                (minimum 255 characters). Cover={{ blind }}; contacts={{ [contact_window_opened, contact_window_tilted] }};
-                cover_state={{ states(blind) }}; position={{ current_position }}; helper={{ cover_status_helper }}.
-                No CCA movement dispatched.
+          # Existing entities that are briefly unavailable/unknown (e.g. KNX tunnel reconnect) are transient: hold silently
+          - if: >-
+              {% set ents = [blind] + ([contact_window_opened, contact_window_tilted] | reject('equalto', []) | list) %}
+              {% set ns = namespace(transient=false) %}
+              {% for e in ents %}{% if states[e] is not none and states(e) in ['unavailable', 'unknown'] %}{% set ns.transient = true %}{% endif %}{% endfor %}
+              {{ not ns.transient }}
+            then:
+              - action: system_log.write
+                data:
+                  level: error
+                  logger: blueprints.hvorragend.cca
+                  message: >-
+                    KNX ventilation remains held: invalid/missing contact, cover, position or status helper
+                    (minimum 255 characters). Cover={{ blind }}; contacts={{ [contact_window_opened, contact_window_tilted] }};
+                    cover_state={{ states(blind) }}; position={{ current_position }}; helper={{ cover_status_helper }}.
+                    No CCA movement dispatched.
           - stop: "KNX ventilation: invalid feedback, hold retained"
       - if: "{{ trigger.id | default('') == 't_knx_settle' and (knx_c.active or not knx_c.valid) }}"
         then:
@@ -6515,7 +6522,8 @@ actions:
           knx_will_drive: >-
             {{ knx_target_condition_ok and not is_paused
             and (knx_resume_state != 'opn' or is_opening_scheduled or live_force == 'opn')
-            and (knx_resume_state != 'cls' or closing_target_owned or live_force == 'cls') }}
+            and (knx_resume_state != 'cls' or closing_target_owned or live_force == 'cls')
+            and (knx_resume_state == 'lock' or not (helper_state_manual and override_flags.ventilation)) }}
       - variables:
           drive_plan: "{{ dict(state_targets[knx_resume_state], run=knx_will_drive) }}"
           update_values: {}
