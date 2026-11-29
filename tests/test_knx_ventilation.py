@@ -60,6 +60,7 @@ RESUME = find_alias(
     CCA["actions"],
     "KNX ventilation: resume current automatic target after native restoration settles",
 )
+SKIP_ALIAS = "KNX ventilation: helper too small, KNX handling skipped"
 assert PRE is not None and RESUME is not None, "KNX ventilation actions missing from blueprint"
 OPEN = find_alias(CCA["actions"], "Normal opening of the cover")
 MANUAL = find_alias(CCA["actions"], "Checking for manual position changes")
@@ -114,6 +115,7 @@ class World:
         self.errors = []
         self.deadline = None
         self.enabled = enabled
+        self.helper_max = 254
         self.input_conditions = {}
         self.variable_overrides = {}
         self.input_values = {}
@@ -133,6 +135,7 @@ class World:
         self.set_helper(self.initial_helper, self.time - 1000)
         self.states = StateAccess(self)
         self.env = Environment(undefined=StrictUndefined)
+        self.env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
         self.env.filters.update(
             from_json=self.from_json,
             to_json=lambda value: json.dumps(value, separators=(",", ":"), ensure_ascii=False),
@@ -168,7 +171,7 @@ class World:
     def set_helper(self, helper, timestamp=None):
         self.entities[self.helper_id] = State(
             self.helper_id, json.dumps(helper, separators=(",", ":")),
-            self.time if timestamp is None else timestamp, {"max": 255},
+            self.time if timestamp is None else timestamp, {"max": self.helper_max},
         )
 
     def put(self, entity_id, value, at=None, attributes=None):
@@ -210,7 +213,7 @@ class World:
         h = self.helper
         position = self.entities["cover.test"].attributes.get("current_position", 101)
         values = {
-            "is_knx_ventilation": self.enabled,
+            "is_knx_ventilation": self.enabled, "knx_option_selected": self.enabled,
             "ventilation_knx_restore_delay": 60,
             "contact_window_opened": "binary_sensor.window", "contact_window_tilted": [],
             "blind": "cover.test", "blind_entities": ["cover.test"],
@@ -251,7 +254,8 @@ class World:
             "trigger": trigger or SimpleNamespace(id="t_knx_rearm"),
         }
         values.update(self.variable_overrides)
-        for key in ("override_flags", "knx_ventilation_hold", "is_paused", "effective_state"):
+        for key in ("knx_helper_min_length", "knx_helper_too_small", "is_knx_ventilation",
+                    "override_flags", "knx_ventilation_hold", "is_paused", "effective_state"):
             values[key] = self.render(CCA["variables"][key], values)
         values["state_targets"] = self.render(TARGETS, values)
         return values
@@ -331,8 +335,8 @@ class World:
                 value = json.dumps(value, separators=(",", ":"))
             old = self.states(self.helper_id)
             self.helper_writes.append(value)
-            self.entities[self.helper_id] = State(self.helper_id, value, self.time, {"max": 255})
-            assert len(value) <= 255, value
+            self.entities[self.helper_id] = State(self.helper_id, value, self.time, {"max": self.helper_max})
+            assert len(value) <= self.helper_max, value
             if old != value and self.enabled:
                 self.deadline = self.time + float(self.render(TIMER["for"]["seconds"], variables))
         elif name == "system_log.write":
@@ -660,6 +664,100 @@ def test_release_without_drive_preserves_prior_manual_override(restore, veto):
     assert world.helper["man"] == 1
     assert world.helper["win"] == "cls"
     assert world.helper["k"] > 0
+
+
+def test_worst_case_knx_helper_json_fits_the_documented_minimum():
+    """Longest possible helper: all fields at maximum width, 10-digit timestamps, and the
+    float `t` / negative float `k` stamps (17 significant digits) of a pending KNX cycle."""
+    stamp = 1764413927
+    worst = {
+        "bas": "opn", "shd": 1, "pnd": "non", "win": "knx", "frc": "non", "res": 1, "man": 1,
+        "ts": dict.fromkeys(["opn", "cls", "shd", "due", "arm", "man"], stamp),
+        "v": 6, "t": 1764413927.1234567, "d": stamp, "k": -1764413927.1234567,
+    }
+    length = len(json.dumps(worst, separators=(",", ":")))
+    assert length == 250
+    assert length <= CCA["variables"]["knx_helper_min_length"] <= 254
+
+
+def test_real_helper_write_stays_within_254_characters():
+    world = World(base="opn", manual=1)
+    h = world.helper
+    h.update(shd=1, res=1, win="knx", k=-1764413927.123456,
+             ts=dict.fromkeys(["opn", "cls", "shd", "due", "arm", "man"], 1764413927), d=1764413927)
+    world.set_helper(h)
+    world.time = 1764413927.123456
+    values = world.context()
+    values["update_values"] = {"k": -world.time}
+    world.run([ALIASES["helper_update"]], values)
+    assert len(world.helper_writes[-1]) <= 250
+
+
+def _too_small_world(size=240):
+    world = World(base="opn")
+    world.entities[world.helper_id].attributes["max"] = size
+    return world
+
+
+def test_254_character_helper_runs_a_full_knx_cycle():
+    world = World(base="opn")
+    world.begin_cycle()
+    world.restore()
+    world.release()
+    assert world.positions == [100]
+    assert world.helper["win"] == "cls"
+    assert world.errors == []
+
+
+@pytest.mark.parametrize("trigger_id", ["t_open_1", "t_close_1", "t_recovery"])
+def test_too_small_helper_skips_only_knx_handling_and_warns_once(trigger_id):
+    world = _too_small_world()
+    values = world.context(SimpleNamespace(id=trigger_id))
+    assert values["knx_helper_too_small"] is True
+    assert values["is_knx_ventilation"] is False
+    assert values["knx_ventilation_hold"] is False
+    assert values["is_paused"] is False
+    world.invoke(find_alias(CCA["actions"], SKIP_ALIAS), SimpleNamespace(id=trigger_id))
+    assert [e["level"] for e in world.errors] == ["warning"]
+    assert "240" in world.errors[0]["message"]
+    assert world.condition(ALIASES["knx_helper_repair_guard"], values) is True
+    assert world.condition(ALIASES["knx_drive_guard"], values) is True
+
+
+@pytest.mark.parametrize("trigger_id", ["t_knx_feedback", "t_knx_settle", "t_knx_contact"])
+def test_too_small_helper_ignores_knx_triggers_silently(trigger_id):
+    world = _too_small_world()
+    values = world.invoke(find_alias(CCA["actions"], SKIP_ALIAS), SimpleNamespace(id=trigger_id))
+    assert world.errors == []
+    assert values["knx_helper_too_small"] is True
+
+
+def test_too_small_helper_never_blocks_the_drive_or_the_preflight():
+    world = _too_small_world()
+    values = world.context(SimpleNamespace(id="t_open_1"))
+    world.invoke(PRE, SimpleNamespace(id="t_open_1"))
+    assert world.helper_writes == []
+    values.update(current_position=0, drive_plan={
+        "run": True, "target": 100, "target_tilt": 0, "action_set": "up",
+    })
+    world.run([ALIASES["apply_transition"]], values)
+    assert world.positions == [100]
+
+
+def test_sufficient_helper_does_not_warn():
+    world = World(base="opn")
+    values = world.context(SimpleNamespace(id="t_open_1"))
+    assert values["knx_helper_too_small"] is False
+    assert values["is_knx_ventilation"] is True
+    world.invoke(find_alias(CCA["actions"], SKIP_ALIAS), SimpleNamespace(id="t_open_1"))
+    assert world.errors == []
+
+
+def test_unavailable_helper_is_not_reported_as_too_small():
+    world = World(base="opn")
+    values = world.context()
+    world.put(world.helper_id, "unavailable")
+    assert world.render(CCA["variables"]["knx_helper_too_small"], values) is False
 
 
 def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():

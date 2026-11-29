@@ -133,7 +133,7 @@ Various different ventilation options.
   <br /><br />
   Movement feedback belonging to that ventilation cycle is not treated as a manual override, even when the manual-detection trigger runs later. Manual movements outside the cycle retain the usual override behavior. A reconciliation that needs no movement does not clear an existing manual override. Force Pause, instance activation and the configured movement conditions still apply.
   <br /><br />
-  The existing **Cover Status Helper must allow 255 characters**. CCA persists the pending cycle there so restart/reload recovery can resume it; unavailable contacts or cover feedback hold movement until valid feedback returns. A device outage alone does not create a ventilation cycle.
+  The existing **Cover Status Helper must allow 254 characters** (the same size recommended everywhere else; the KNX cycle needs at least 250). CCA persists the pending cycle there so restart/reload recovery can resume it; unavailable contacts or cover feedback hold movement until valid feedback returns. A device outage alone does not create a ventilation cycle. If the helper is smaller than 250 characters, CCA skips only the KNX handling, writes a warning to the log and keeps scheduled opening/closing and helper repair running; raise the helper's maximum length to enable the KNX option.
   <br /><br />
   **Custom actions are not sandboxed:** if your custom action hooks call cover services directly, remove or guard those calls yourself. This checkbox suppresses CCA's built-in movement pipeline; it cannot provide a safety interlock for arbitrary custom actions. Leave actuator-side safety enabled.
 

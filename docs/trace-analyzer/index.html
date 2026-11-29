@@ -1512,6 +1512,7 @@
         // own config. Without this a recovery run reads as "No branch executed".
         const PRE_DISPATCH_DEFINITIONS = {
             'KNX ventilation: persist cycle, validate feedback and re-arm nonblocking settle timer': { name: 'KNX Ventilation Hold', description: 'Tracks native ventilation, validates feedback and re-arms the nonblocking restore timer', icon: '💨' },
+            'KNX ventilation: helper too small, KNX handling skipped': { name: 'KNX Helper Too Small', description: 'The status helper cannot hold the KNX cycle - KNX triggers are ignored, other triggers continue without KNX handling', icon: '📏' },
             'KNX ventilation: resume current automatic target after native restoration settles': { name: 'KNX Ventilation Resume', description: 'Reconciles the current automatic target after KNX restoration has settled', icon: '💨' },
             'Recovery after restart or outage - restore target state': { name: 'Recovery', description: 'Restores the target state after a restart or an outage', icon: '🩹' },
             'Calendar trigger relevance check': { name: 'Calendar Relevance', description: 'Calendar event did not belong to this automation', icon: '📅' },

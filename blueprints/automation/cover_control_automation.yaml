@@ -1108,8 +1108,10 @@ blueprint:
             10 seconds of stable feedback before applying the current automatic
             target. Manual movements outside the cycle retain normal handling.
             Requires Ventilation Mode, at least one of the existing window
-            contacts, and a status helper with a capacity of at least 255
-            characters. Leave unchecked to retain standard CCA ventilation behavior.
+            contacts, and a status helper with a maximum length of 254
+            characters (at least 250). With a smaller helper CCA skips this
+            option, logs a warning, and keeps scheduled opening and closing
+            running. Leave unchecked to retain standard CCA ventilation behavior.
           default: []
           selector:
             select:
@@ -2697,6 +2699,7 @@ trigger_variables:
   is_ventilation_enabled: "{{ not is_awning and 'auto_ventilate_enabled' in auto_options }}"
   ventilation_knx_restore_delay: !input ventilation_knx_restore_delay
   is_knx_ventilation: "{{ is_ventilation_enabled and 'ventilation_knx_controlled' in auto_ventilate_options }}"
+  knx_option_selected: "{{ is_knx_ventilation }}"
 
   # Recovery after restart/outage - three modes: never | outage | always.
   # "outage" catches up only what the dropout of a single source swallowed, not what a
@@ -2781,6 +2784,15 @@ trigger_variables:
 
 variables:
   version: "2026.11.17"
+
+  # KNX ventilation needs the helper to hold its worst-case JSON (250 chars incl. the "k" stamp).
+  # A smaller helper disables only the KNX handling for the run, never scheduling or helper repair.
+  knx_helper_min_length: 250
+  knx_helper_too_small: >-
+    {{ knx_option_selected and cover_status_helper != [] and states[cover_status_helper] is not none
+       and states(cover_status_helper) != 'unavailable'
+       and state_attr(cover_status_helper, 'max') | int(0) < knx_helper_min_length }}
+  is_knx_ventilation: "{{ is_knx_ventilation and not knx_helper_too_small }}"
 
   # Native KNX ventilation: no CCA movement while a contact is active/invalid or a cycle is pending
   knx_ventilation_hold: |-
@@ -4510,8 +4522,7 @@ actions:
         value_template: >-
           {{ not is_knx_ventilation or
              (cover_status_helper != [] and states[cover_status_helper] is not none and
-              states(cover_status_helper) != 'unavailable' and
-              state_attr(cover_status_helper, 'max') | int(0) >= 255) }}
+              states(cover_status_helper) != 'unavailable') }}
       knx_drive_guard: &knx_drive_guard
         condition: template
         value_template: |-
@@ -4532,7 +4543,6 @@ actions:
           c.valid and not c.active and not pending and cover_valid and position_valid
           and h is mapping and h.v | default(0) == 6
           and states(cover_status_helper) not in invalid_states
-          and (state_attr(cover_status_helper, 'max') if cover_status_helper != [] else 0) | int(0) >= 255
           and not (force_pause != [] and states(force_pause) in ['on', 'true'])
           and (instance_active == [] or states[instance_active] is none or
                states(instance_active) in instance_active_on_states)
@@ -5209,6 +5219,25 @@ actions:
                     entity_id: "{{ repeat.item if repeat is defined else '' }}"
                     message: "{{ repair_message }}"
 
+  # Helper too small for the KNX cycle: KNX handling is off for this run, normal processing continues
+  - alias: 'KNX ventilation: helper too small, KNX handling skipped'
+    if: "{{ knx_helper_too_small }}"
+    then:
+      - if: "{{ trigger.id | default('') is not match('^t_knx_') }}"
+        then:
+          - action: system_log.write
+            data:
+              level: warning
+              logger: blueprints.hvorragend.cca
+              message: >-
+                KNX ventilation skipped: the status helper {{ cover_status_helper }} allows
+                {{ state_attr(cover_status_helper, 'max') | int(0) }} characters, at least
+                {{ knx_helper_min_length }} (recommended 254) are required. Cover={{ blind }}.
+                Scheduled opening/closing and helper repair continue without KNX handling.
+      - if: "{{ trigger.id | default('') is match('^t_knx_') }}"
+        then:
+          - stop: "KNX ventilation: status helper too small, KNX triggers ignored"
+
   # Native preflight follows helper hygiene, so fresh and legacy helpers can recover.
   - alias: 'KNX ventilation: persist cycle, validate feedback and re-arm nonblocking settle timer'
     if: "{{ is_knx_ventilation }}"
@@ -5236,8 +5265,7 @@ actions:
                         as_timestamp(sensor.last_updated, 0) if sensor is not none else 0] | max) }}
           knx_health_ok: >-
             {{ knx_c.valid and knx_fb.ok
-            and knx_live_helper is mapping and knx_live_helper.v | default(0) == 6 and knx_live_helper.bas | default('') in ['opn', 'cls']
-            and (state_attr(cover_status_helper, 'max') if cover_status_helper != [] else 0) | int(0) >= 255 }}
+            and knx_live_helper is mapping and knx_live_helper.v | default(0) == 6 and knx_live_helper.bas | default('') in ['opn', 'cls'] }}
           knx_ready: >-
             {{ knx_c.valid and not knx_c.active and knx_fb.ok and not knx_fb.moving
             and as_timestamp(now()) >= knx_c.closed_at + ventilation_knx_restore_delay | float(60)
@@ -5255,8 +5283,7 @@ actions:
         then:
           - if: >-
               {{ knx_live_helper is mapping and knx_live_helper.v | default(0) == 6
-              and states(cover_status_helper) not in invalid_states
-              and (state_attr(cover_status_helper, 'max') if cover_status_helper != [] else 0) | int(0) >= 255 and not knx_live_pending
+              and states(cover_status_helper) not in invalid_states and not knx_live_pending
               and (knx_c.active or knx_contact_ended) }}
             then: &knx_hold_write
               - variables:
@@ -5281,7 +5308,7 @@ actions:
                   logger: blueprints.hvorragend.cca
                   message: >-
                     KNX ventilation remains held: invalid/missing contact, cover, position or status helper
-                    (minimum 255 characters). Cover={{ blind }}; contacts={{ [contact_window_opened, contact_window_tilted] }};
+                    Cover={{ blind }}; contacts={{ [contact_window_opened, contact_window_tilted] }};
                     cover_state={{ states(blind) }}; position={{ current_position }}; helper={{ cover_status_helper }}.
                     No CCA movement dispatched.
           - stop: "KNX ventilation: invalid feedback, hold retained"
