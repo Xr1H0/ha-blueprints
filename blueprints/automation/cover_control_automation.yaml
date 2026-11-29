@@ -3613,23 +3613,45 @@ triggers:
   # Triggers for native KNX ventilation
   ########################################
 
+  # Contacts: state changes only (to: ~ ignores attribute-only updates)
   - trigger: state
     entity_id: !input contact_window_opened
+    to: ~
     enabled: "{{ is_knx_ventilation and contact_window_opened != [] }}"
     id: t_knx_contact
   - trigger: state
     entity_id: !input contact_window_tilted
+    to: ~
     enabled: "{{ is_knx_ventilation and contact_window_tilted != [] }}"
     id: t_knx_contact
+  # Cover feedback: state changes plus only the position/tilt attributes in use
   - trigger: state
     entity_id: !input blind
+    to: ~
     enabled: "{{ is_knx_ventilation }}"
     id: t_knx_feedback
   - trigger: state
+    entity_id: !input blind
+    attribute: current_position
+    enabled: "{{ is_knx_ventilation and position_source == 'current_position_attr' }}"
+    id: t_knx_feedback
+  - trigger: state
+    entity_id: !input blind
+    attribute: position
+    enabled: "{{ is_knx_ventilation and position_source == 'position_attr' }}"
+    id: t_knx_feedback
+  - trigger: state
+    entity_id: !input blind
+    attribute: current_tilt_position
+    enabled: "{{ is_knx_ventilation and is_cover_tilt_enabled }}"
+    id: t_knx_feedback
+  - trigger: state
     entity_id: !input custom_position_sensor
+    to: ~
     enabled: "{{ is_knx_ventilation and position_source == 'custom_sensor' and custom_position_sensor != [] }}"
     id: t_knx_feedback
-  # Settle timer: the helper write that opens or extends a cycle restarts it
+  # Settle timer: the helper write that opens or extends a cycle restarts it. Without a pending,
+  # settled cycle the timer is parked for a day, so helper writes do not queue idle runs
   - trigger: state
     entity_id: !input cover_status_helper
     enabled: "{{ is_knx_ventilation and cover_status_helper != [] }}"
@@ -3655,7 +3677,7 @@ triggers:
            if h.k | default(0) | float(0) < 0 else 0] | max %}
         {{ [0.1, due - as_timestamp(now())] | max
            if h is mapping and h.win | default('cls') == 'knx' and c.valid and not c.active
-              and cover_valid and position_valid else 0.1 }}
+              and cover_valid and position_valid else 86400 }}
     id: t_knx_settle
   - trigger: homeassistant
     event: start

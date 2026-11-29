@@ -77,6 +77,9 @@ TARGETS = next(
 )
 
 
+PARKED_SECONDS = 86400  # settle timer duration while no cycle can settle
+
+
 def dt(value):
     return datetime.fromtimestamp(value, timezone.utc)
 
@@ -338,7 +341,8 @@ class World:
             self.entities[self.helper_id] = State(self.helper_id, value, self.time, {"max": self.helper_max})
             assert len(value) <= self.helper_max, value
             if old != value and self.enabled:
-                self.deadline = self.time + float(self.render(TIMER["for"]["seconds"], variables))
+                seconds = float(self.render(TIMER["for"]["seconds"], variables))
+                self.deadline = self.time + seconds if seconds < PARKED_SECONDS else None
         elif name == "system_log.write":
             self.errors.append(self.render(action["data"], variables))
         elif name == "cover.set_cover_tilt_position":
@@ -758,6 +762,70 @@ def test_unavailable_helper_is_not_reported_as_too_small():
     values = world.context()
     world.put(world.helper_id, "unavailable")
     assert world.render(CCA["variables"]["knx_helper_too_small"], values) is False
+
+
+KNX_TRIGGERS = [t for t in CCA["triggers"] if str(t.get("id", "")).startswith("t_knx_")]
+
+
+def _enabled(trigger, **values):
+    base = {"is_knx_ventilation": True, "position_source": "current_position_attr",
+            "is_cover_tilt_enabled": False, "contact_window_opened": "binary_sensor.window",
+            "contact_window_tilted": [], "custom_position_sensor": [], "cover_status_helper": "input_text.test"}
+    return World().render(trigger["enabled"], {**base, **values})
+
+
+def test_no_knx_trigger_is_enabled_when_knx_mode_is_off():
+    assert KNX_TRIGGERS
+    for trigger in KNX_TRIGGERS:
+        for source in ("current_position_attr", "position_attr", "custom_sensor"):
+            assert _enabled(trigger, is_knx_ventilation=False, position_source=source,
+                            is_cover_tilt_enabled=True, custom_position_sensor="sensor.pos",
+                            contact_window_tilted="binary_sensor.tilt") is False
+
+
+def test_every_knx_state_trigger_filters_at_trigger_level():
+    for trigger in KNX_TRIGGERS:
+        if trigger["trigger"] != "state" or trigger["id"] == "t_knx_settle":
+            continue
+        assert "attribute" in trigger or ("to" in trigger and trigger["to"] is None), trigger
+
+
+@pytest.mark.parametrize("source,attribute", [
+    ("current_position_attr", "current_position"), ("position_attr", "position"),
+    ("custom_sensor", None),
+])
+def test_feedback_listens_only_to_the_position_in_use(source, attribute):
+    feedback = [t for t in KNX_TRIGGERS if t["id"] == "t_knx_feedback"]
+    active = [t for t in feedback if _enabled(t, position_source=source, custom_position_sensor="sensor.pos")]
+    attributes = {t.get("attribute") for t in active if t["entity_id"] == "blind"}
+    if attribute is None:
+        assert attributes == {None}
+        assert any(t["entity_id"] == "custom_position_sensor" for t in active)
+    else:
+        assert attributes == {None, attribute}
+        assert not any(t["entity_id"] == "custom_position_sensor" for t in active)
+
+
+def test_tilt_feedback_only_when_tilt_is_enabled():
+    tilt = next(t for t in KNX_TRIGGERS if t.get("attribute") == "current_tilt_position")
+    assert _enabled(tilt, is_cover_tilt_enabled=True) is True
+    assert _enabled(tilt, is_cover_tilt_enabled=False) is False
+
+
+def test_settle_timer_is_parked_unless_a_cycle_can_settle():
+    world = World(base="opn")
+    assert world.deadline is None
+    world.begin_cycle()
+    assert world.deadline is not None
+    world.event("binary_sensor.window", "on", 150)
+    assert world.deadline is None
+    world.event("binary_sensor.window", "off", 170)
+    world.restore(at=175)
+    assert world.deadline is not None
+    world.release()
+    assert world.helper["win"] == "cls"
+    world.event("cover.test", "closed", 300, {"current_position": 0})
+    assert world.deadline is None
 
 
 def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():
