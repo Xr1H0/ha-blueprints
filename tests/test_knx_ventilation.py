@@ -247,10 +247,11 @@ class World:
             "position_comparisons": {"current_above_open": False, "current_below_close": False},
             "state_labels": {"opn": "open", "cls": "closed", "shd": "shade",
                              "lock": "lock", "vnt": "vent"},
+            "ignore_after_manual_config": [],
             "trigger": trigger or SimpleNamespace(id="t_knx_rearm"),
         }
         values.update(self.variable_overrides)
-        for key in ("knx_ventilation_hold", "is_paused", "effective_state"):
+        for key in ("override_flags", "knx_ventilation_hold", "is_paused", "effective_state"):
             values[key] = self.render(CCA["variables"][key], values)
         values["state_targets"] = self.render(TARGETS, values)
         return values
@@ -572,18 +573,21 @@ def test_overdue_moving_cover_does_not_self_rearm_in_a_loop():
     assert world.positions == [100]
 
 
-@pytest.mark.parametrize("entity,value,attributes", [
-    ("binary_sensor.window", "unavailable", None),
-    ("cover.test", "closed", {"current_position": "unknown"}),
-    ("cover.test", "unavailable", {"current_position": 0}),
+@pytest.mark.parametrize("entity,value,attributes,logs_error", [
+    ("binary_sensor.window", "unavailable", None, False),
+    ("binary_sensor.window", "unknown", None, False),
+    ("cover.test", "closed", {"current_position": "unknown"}, True),
+    ("cover.test", "unavailable", {"current_position": 0}, False),
 ])
-def test_invalid_contact_or_feedback_retains_hold_and_recovers(entity, value, attributes):
+def test_invalid_contact_or_feedback_retains_hold_and_recovers(
+    entity, value, attributes, logs_error,
+):
     world = World(base="opn")
     world.begin_cycle()
     world.event(entity, value, 132, attributes)
     world.release(at=160)
     assert world.helper["win"] == "knx"
-    assert world.errors
+    assert bool(world.errors) is logs_error
     assert world.positions == []
     if entity.startswith("binary_sensor."):
         world.event(entity, "off", 175)
@@ -592,6 +596,16 @@ def test_invalid_contact_or_feedback_retains_hold_and_recovers(entity, value, at
         world.restore(at=175)
     world.release()
     assert world.helper["win"] == "cls"
+
+
+def test_missing_contact_entity_holds_and_logs_error():
+    world = World(base="opn")
+    world.begin_cycle()
+    del world.entities["binary_sensor.window"]
+    world.release(at=160)
+    assert world.helper["win"] == "knx"
+    assert world.errors
+    assert world.positions == []
 
 
 @pytest.mark.parametrize("reset_timestamps,now,deadline", [(False, 150, 160), (True, 200, 260)],
@@ -646,6 +660,17 @@ def test_release_without_drive_preserves_prior_manual_override(restore, veto):
     assert world.helper["man"] == 1
     assert world.helper["win"] == "cls"
     assert world.helper["k"] > 0
+
+
+def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():
+    world = World(base="opn", manual=1)
+    world.variable_overrides["ignore_after_manual_config"] = ["ignore_ventilation_after_manual"]
+    world.begin_cycle()
+    world.restore()
+    world.release()
+    assert world.positions == []
+    assert world.helper["man"] == 1
+    assert world.helper["win"] == "cls"
 
 
 def test_live_guard_blocks_reopen_and_refreshes_position_before_dispatch():

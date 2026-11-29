@@ -367,9 +367,15 @@ def _report(state: str, pos, at: int, source: str = "current_position_attr") -> 
 def _scenario(from_state, from_pos, to_state, to_pos, *, live="open", target_state="cls",
               tolerance=0, report_at=DRIVE_TS + 40, drive_ts=DRIVE_TS, write_ts=None,
               source="current_position_attr", trigger_id="t_manual_position",
-              now_ts=NOW_TS) -> dict:
+              now_ts=NOW_TS, **extra) -> dict:
     attr = "position" if source == "position_attr" else "current_position"
     return {
+        "is_knx_ventilation": False,
+        "contact_window_opened": [],
+        "contact_window_tilted": [],
+        "cover_status_helper": [],
+        "entities": {},
+        **extra,
         "trigger": {
             "id": trigger_id,
             "attribute": attr,
@@ -393,9 +399,18 @@ def _scenario(from_state, from_pos, to_state, to_pos, *, live="open", target_sta
     }
 
 
+def _from_json(text, default=None):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return default
+
+
 def _env(scenario: dict) -> jinja2.Environment:
     env = jinja2.Environment(undefined=jinja2.Undefined)
-    env.globals["states"] = lambda entity_id: scenario["live"] if entity_id == BLIND else "unknown"
+    env.globals["states"] = lambda entity_id: (
+        scenario["live"] if entity_id == BLIND else scenario.get("entities", {}).get(entity_id, "unknown"))
+    env.filters["from_json"] = lambda text, default=None: _from_json(text, default)
     env.globals["now"] = lambda: datetime.datetime.fromtimestamp(scenario["now_ts"])
     env.globals["as_timestamp"] = _as_timestamp
     env.globals["is_number"] = _is_number
@@ -420,6 +435,8 @@ def _branch_passes(scenario: dict) -> bool:
                 return any(evaluate(c) for c in cond["or"])
             if "and" in cond:
                 return all(evaluate(c) for c in cond["and"])
+            if cond.get("condition") == "template":
+                return env.from_string(cond["value_template"]).render(**variables).strip() == "True"
             raise AssertionError(f"unsupported condition node: {cond!r}")
         text = cond.strip()
         if text.startswith("{{") and text.endswith("}}"):
@@ -534,3 +551,74 @@ class TestCounterMoveInsideDriveWindow:
         scenario = _scenario("opening", 2, "open", 98)
         scenario["trigger"] = {"id": "t_open_1"}
         assert not _contradicted(scenario)
+
+
+KNX_CONTACT = "binary_sensor.window"
+KNX_HELPER = "input_text.cover_status"
+KNX_COUNTER_MOVES = [
+    ("opening", 2, "open", 98, "open", "cls"),
+    ("opening", 10, "open", 100, "open", "cls"),
+    ("closing", 20, "open", 10, "open", "cls"),
+    ("opening", 40, "open", 55, "open", "opn"),
+]
+KNX_OWN_MOVES = [
+    ("closing", 60, "closing", 40, "closing", "cls"),
+    ("closing", 3, "closed", 0, "closed", "cls"),
+    ("closed", 0, "open", 2, "open", "cls"),
+    ("opening", 97, "open", 100, "open", "opn"),
+]
+
+
+def _knx_scenario(from_state, from_pos, to_state, to_pos, live, target_state, *,
+                  helper=None, contact="off", report_at=DRIVE_TS + 40):
+    helper = {"v": 6, "bas": "cls", "win": "cls"} if helper is None else helper
+    return _scenario(
+        from_state, from_pos, to_state, to_pos, live=live, target_state=target_state,
+        report_at=report_at, is_knx_ventilation=True,
+        contact_window_tilted=KNX_CONTACT, cover_status_helper=KNX_HELPER,
+        entities={KNX_CONTACT: contact, KNX_HELPER: json.dumps(helper)},
+    )
+
+
+class TestCounterMoveInKnxMode:
+    @pytest.mark.parametrize(("from_state", "from_pos", "to_state", "to_pos", "live", "target"),
+                             KNX_COUNTER_MOVES)
+    def test_without_pending_cycle_counter_moves_are_manual(
+            self, from_state, from_pos, to_state, to_pos, live, target):
+        scenario = _knx_scenario(from_state, from_pos, to_state, to_pos, live, target)
+        assert _branch_passes(scenario)
+        plain = _scenario(from_state, from_pos, to_state, to_pos, live=live, target_state=target)
+        assert _branch_passes(plain)
+
+    @pytest.mark.parametrize(("from_state", "from_pos", "to_state", "to_pos", "live", "target"),
+                             KNX_OWN_MOVES)
+    def test_without_pending_cycle_own_movement_is_not_manual(
+            self, from_state, from_pos, to_state, to_pos, live, target):
+        assert not _branch_passes(_knx_scenario(from_state, from_pos, to_state, to_pos, live, target))
+
+    @pytest.mark.parametrize(("from_state", "from_pos", "to_state", "to_pos", "live", "target"),
+                             KNX_COUNTER_MOVES)
+    def test_pending_cycle_feedback_is_not_manual(
+            self, from_state, from_pos, to_state, to_pos, live, target):
+        helper = {"v": 6, "bas": "cls", "win": "knx", "k": -(NOW_TS - 300)}
+        assert not _branch_passes(_knx_scenario(
+            from_state, from_pos, to_state, to_pos, live, target, helper=helper))
+
+    @pytest.mark.parametrize(("from_state", "from_pos", "to_state", "to_pos", "live", "target"),
+                             KNX_COUNTER_MOVES)
+    def test_active_contact_feedback_is_not_manual(
+            self, from_state, from_pos, to_state, to_pos, live, target):
+        assert not _branch_passes(_knx_scenario(
+            from_state, from_pos, to_state, to_pos, live, target, contact="on"))
+
+    def test_restore_feedback_up_to_the_restore_stamp_is_not_manual(self):
+        report_at = DRIVE_TS + 40
+        helper = {"v": 6, "bas": "cls", "win": "cls", "k": report_at + 10}
+        assert not _branch_passes(_knx_scenario(
+            "opening", 2, "open", 98, "open", "cls", helper=helper, report_at=report_at))
+
+    def test_report_after_the_restore_stamp_is_manual_again(self):
+        report_at = DRIVE_TS + 40
+        helper = {"v": 6, "bas": "cls", "win": "cls", "k": report_at - 10}
+        assert _branch_passes(_knx_scenario(
+            "opening", 2, "open", 98, "open", "cls", helper=helper, report_at=report_at))
