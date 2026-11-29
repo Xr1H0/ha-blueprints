@@ -416,7 +416,7 @@ def test_feature_activation_requires_enabled_ventilation_and_checkbox(
     options, ventilation_enabled, expected,
 ):
     values = {"auto_ventilate_options": options, "is_ventilation_enabled": ventilation_enabled}
-    assert World().render(CCA["trigger_variables"]["is_knx_ventilation"], values) is expected
+    assert World().render(CCA["trigger_variables"]["knx_option_selected"], values) is expected
 
 
 def test_checkbox_and_restore_delay_ui_contract():
@@ -768,7 +768,7 @@ KNX_TRIGGERS = [t for t in CCA["triggers"] if str(t.get("id", "")).startswith("t
 
 
 def _enabled(trigger, **values):
-    base = {"is_knx_ventilation": True, "position_source": "current_position_attr",
+    base = {"knx_option_selected": True, "position_source": "current_position_attr",
             "is_cover_tilt_enabled": False, "contact_window_opened": "binary_sensor.window",
             "contact_window_tilted": [], "custom_position_sensor": [], "cover_status_helper": "input_text.test"}
     return World().render(trigger["enabled"], {**base, **values})
@@ -778,7 +778,7 @@ def test_no_knx_trigger_is_enabled_when_knx_mode_is_off():
     assert KNX_TRIGGERS
     for trigger in KNX_TRIGGERS:
         for source in ("current_position_attr", "position_attr", "custom_sensor"):
-            assert _enabled(trigger, is_knx_ventilation=False, position_source=source,
+            assert _enabled(trigger, knx_option_selected=False, position_source=source,
                             is_cover_tilt_enabled=True, custom_position_sensor="sensor.pos",
                             contact_window_tilted="binary_sensor.tilt") is False
 
@@ -886,6 +886,61 @@ def test_resume_keeps_the_manual_override_lockout_clause(state, expected):
     assert World().render(knx, values) is expected
     values["helper_state_manual"] = False
     assert World().render(knx, values) is True
+
+
+def _ha_render_flags(helper_max, options=("ventilation_knx_controlled",)):
+    """Render the trigger_variables/variables blocks the way HA does: one merged dict
+    (trigger_variables first, .update(variables) keeps the original key position), keys
+    rendered top to bottom, keys already present in the run variables skipped. Only the
+    dependency closure of is_knx_ventilation is rendered; order and skipping stay real."""
+    merged = dict(CCA["trigger_variables"])
+    merged.update(CCA["variables"])
+    wanted, queue = set(), ["is_knx_ventilation", "knx_option_selected"]
+    while queue:
+        name = queue.pop()
+        if name in wanted or name not in merged:
+            continue
+        wanted.add(name)
+        queue += re.findall(r"[A-Za-z_]\w*", str(merged[name]))
+    world = World()
+    world.entities[world.helper_id].attributes["max"] = helper_max
+    world.input_values.update(
+        auto_options=["auto_ventilate_enabled"], auto_ventilate_options=list(options),
+        cover_status_helper=world.helper_id, cover_type="blind",
+    )
+    run = {"cover_type": "blind"}
+    for key, value in merged.items():
+        if key in wanted and key not in run:
+            run[key] = world.render(value, run)
+    return run
+
+
+def test_no_key_is_defined_in_both_trigger_variables_and_variables():
+    assert set(CCA["trigger_variables"]) & set(CCA["variables"]) == set()
+
+
+@pytest.mark.parametrize("helper_max,expected", [(255, True), (254, True), (250, True), (249, False)])
+def test_ha_render_order_gives_is_knx_ventilation(helper_max, expected):
+    run = _ha_render_flags(helper_max)
+    assert run["knx_option_selected"] is True
+    assert run["is_knx_ventilation"] is expected
+
+
+def test_ha_render_order_without_the_option_is_off():
+    run = _ha_render_flags(255, options=())
+    assert run["knx_option_selected"] is False
+    assert run["is_knx_ventilation"] is False
+
+
+def test_knx_trigger_flags_follow_the_option_and_the_normal_contact_triggers_do_not():
+    for trigger in CCA["triggers"]:
+        enabled = str(trigger.get("enabled", ""))
+        if str(trigger.get("id", "")).startswith("t_knx_") or "knx" in enabled:
+            assert "is_knx_ventilation" not in enabled, trigger
+    for trigger in CCA["triggers"]:
+        if trigger.get("id") in ("t_contact_opened_changed", "t_contact_tilted_changed"):
+            assert "not knx_option_selected" in trigger["enabled"]
+    assert "is_knx_ventilation" not in json.dumps(CCA["triggers"])
 
 
 def test_resume_does_not_drive_over_manual_override_with_ventilation_flag():

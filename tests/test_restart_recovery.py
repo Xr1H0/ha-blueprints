@@ -2893,7 +2893,7 @@ class TestBranchDispatch:
         """KNX events use the early hold/settle pipeline, not a numbered branch."""
         native = [t for t in BP["triggers"] if t.get("id") in self.KNX_PRE_DISPATCH]
         assert {t["id"] for t in native} == self.KNX_PRE_DISPATCH
-        assert all("is_knx_ventilation" in t["enabled"] for t in native)
+        assert all("knx_option_selected" in t["enabled"] for t in native)
         hold, resume = _branch(self.KNX_HOLD), _branch(self.KNX_RESUME)
         assert _render_bool(hold["if"], is_knx_ventilation=True)
         assert not _render_bool(hold["if"], is_knx_ventilation=False)

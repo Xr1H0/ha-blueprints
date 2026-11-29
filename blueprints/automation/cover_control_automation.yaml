@@ -2700,8 +2700,7 @@ trigger_variables:
   # Ventilation and tilt are only available for blinds, not awnings
   is_ventilation_enabled: "{{ not is_awning and 'auto_ventilate_enabled' in auto_options }}"
   ventilation_knx_restore_delay: !input ventilation_knx_restore_delay
-  is_knx_ventilation: "{{ is_ventilation_enabled and 'ventilation_knx_controlled' in auto_ventilate_options }}"
-  knx_option_selected: "{{ is_knx_ventilation }}"
+  knx_option_selected: "{{ is_ventilation_enabled and 'ventilation_knx_controlled' in auto_ventilate_options }}"
 
   # Recovery after restart/outage - three modes: never | outage | always.
   # "outage" catches up only what the dropout of a single source swallowed, not what a
@@ -2794,7 +2793,7 @@ variables:
     {{ knx_option_selected and cover_status_helper != [] and states[cover_status_helper] is not none
        and states(cover_status_helper) != 'unavailable'
        and state_attr(cover_status_helper, 'max') | int(0) < knx_helper_min_length }}
-  is_knx_ventilation: "{{ is_knx_ventilation and not knx_helper_too_small }}"
+  is_knx_ventilation: "{{ knx_option_selected and not knx_helper_too_small }}"
 
   # Native KNX ventilation: no CCA movement while a contact is active/invalid or a cycle is pending
   knx_ventilation_hold: |-
@@ -3619,44 +3618,44 @@ triggers:
   - trigger: state
     entity_id: !input contact_window_opened
     to: ~
-    enabled: "{{ is_knx_ventilation and contact_window_opened != [] }}"
+    enabled: "{{ knx_option_selected and contact_window_opened != [] }}"
     id: t_knx_contact
   - trigger: state
     entity_id: !input contact_window_tilted
     to: ~
-    enabled: "{{ is_knx_ventilation and contact_window_tilted != [] }}"
+    enabled: "{{ knx_option_selected and contact_window_tilted != [] }}"
     id: t_knx_contact
   # Cover feedback: state changes plus only the position/tilt attributes in use
   - trigger: state
     entity_id: !input blind
     to: ~
-    enabled: "{{ is_knx_ventilation }}"
+    enabled: "{{ knx_option_selected }}"
     id: t_knx_feedback
   - trigger: state
     entity_id: !input blind
     attribute: current_position
-    enabled: "{{ is_knx_ventilation and position_source == 'current_position_attr' }}"
+    enabled: "{{ knx_option_selected and position_source == 'current_position_attr' }}"
     id: t_knx_feedback
   - trigger: state
     entity_id: !input blind
     attribute: position
-    enabled: "{{ is_knx_ventilation and position_source == 'position_attr' }}"
+    enabled: "{{ knx_option_selected and position_source == 'position_attr' }}"
     id: t_knx_feedback
   - trigger: state
     entity_id: !input blind
     attribute: current_tilt_position
-    enabled: "{{ is_knx_ventilation and is_cover_tilt_enabled }}"
+    enabled: "{{ knx_option_selected and is_cover_tilt_enabled }}"
     id: t_knx_feedback
   - trigger: state
     entity_id: !input custom_position_sensor
     to: ~
-    enabled: "{{ is_knx_ventilation and position_source == 'custom_sensor' and custom_position_sensor != [] }}"
+    enabled: "{{ knx_option_selected and position_source == 'custom_sensor' and custom_position_sensor != [] }}"
     id: t_knx_feedback
   # Settle timer: the helper write that opens or extends a cycle restarts it. Without a pending,
   # settled cycle the timer is parked for a day, so helper writes do not queue idle runs
   - trigger: state
     entity_id: !input cover_status_helper
-    enabled: "{{ is_knx_ventilation and cover_status_helper != [] }}"
+    enabled: "{{ knx_option_selected and cover_status_helper != [] }}"
     for:
       seconds: |-
         {% set cs = [contact_window_opened, contact_window_tilted] | reject('equalto', []) | list %}
@@ -3683,11 +3682,11 @@ triggers:
     id: t_knx_settle
   - trigger: homeassistant
     event: start
-    enabled: "{{ is_knx_ventilation }}"
+    enabled: "{{ knx_option_selected }}"
     id: t_knx_rearm
   - trigger: event
     event_type: automation_reloaded
-    enabled: "{{ is_knx_ventilation }}"
+    enabled: "{{ knx_option_selected }}"
     id: t_knx_rearm
 
   ########################################
@@ -3881,7 +3880,7 @@ triggers:
     not_to:
       - "unavailable"
       - "unknown"
-    enabled: '{{ is_ventilation_enabled and not is_knx_ventilation and contact_window_tilted != [] }}'
+    enabled: '{{ is_ventilation_enabled and not knx_option_selected and contact_window_tilted != [] }}'
     id: "t_contact_tilted_changed"
     for:
       seconds: !input contact_delay_trigger
@@ -3891,7 +3890,7 @@ triggers:
     not_to:
       - "unavailable"
       - "unknown"
-    enabled: '{{ is_ventilation_enabled and not is_knx_ventilation and contact_window_opened != [] }}'
+    enabled: '{{ is_ventilation_enabled and not knx_option_selected and contact_window_opened != [] }}'
     id: "t_contact_opened_changed"
     for:
       seconds: !input contact_delay_trigger
