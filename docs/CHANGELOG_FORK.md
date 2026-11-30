@@ -5,6 +5,10 @@ Upstream changes: [upstream changelog](https://hvorragend.github.io/ha-blueprint
 automatically every week (`.github/workflows/sync-upstream.yml`); `docs/CHANGELOG.md` and the version lines stay identical
 to upstream so those merges stay conflict-free.
 
+# 2026.11.30 — manual override during the KNX restoration
+
+- 🐛 **Fix:** A 🖐️ **manual move while KNX restores the cover after the window closed** is now recognized as Manual Override. Report: the door closed, the actuator started restoring the closed position, the wall button raised the cover again 3 seconds later — and CCA drove it down once the **🕛 Window Close Restore Delay** had passed. Every report of a pending KNX cycle counted as the actuator's own feedback, and the regular manual detection only runs after 60 seconds of standstill — after the reconciliation. Now an upward movement command seen on the bus (the cover reports *opening*) after all contacts closed is recorded as manual immediately, and the reconciliation of that cycle does not drive (an active ☝️ Force still wins). Downward commands and bare stop telegrams keep the previous behavior, because some installations report the restoration itself as *closing* (see [Window Contacts & Ventilation](handbook/contacts#auto_ventilate_options)).
+
 # 2026.11.29 — fork published
 
 - 🔧 **Improvement:** Fixes for the upstream review of [PR #725](https://github.com/hvorragend/ha-blueprints/pull/725):

@@ -5339,6 +5339,44 @@ actions:
       - if: "{{ trigger.id | default('') == 't_knx_settle' and (knx_c.active or not knx_c.valid) }}"
         then:
           - stop: "KNX ventilation: contact remains active, wait for a contact event"
+      # Manual move while KNX restores the cover after all contacts closed: the cover itself enters
+      # 'opening' after the closure, i.e. a new upward movement command was seen on the bus (the
+      # cover entity only enters it on a new up/position command; CCA sends none inside a pending
+      # cycle, and a stale travel of an earlier command entered it before the closure). Assumes
+      # the actuator does not move the cover up on its own after the closure while reporting it
+      # as a movement. A downward command is not recorded: installations that report the
+      # restoration itself as 'closing' cannot be told apart. Recorded right here because the
+      # regular manual detection only runs after 60 s of standstill - after the reconciliation.
+      - variables:
+          knx_restore_override: >-
+            {% set h = knx_live_helper %}
+            {% set at = as_timestamp(trigger.to_state.last_updated, 0)
+               if trigger.to_state is defined and trigger.to_state is not none else 0 %}
+            {{ trigger.id | default('') == 't_knx_feedback'
+               and trigger.entity_id | default('') == blind and not is_awning
+               and knx_live_pending and knx_c.valid and not knx_c.active
+               and trigger.from_state is defined and trigger.from_state is not none and at > 0
+               and trigger.from_state.state != 'opening' and trigger.to_state.state == 'opening'
+               and at > knx_c.closed_at
+               and not (h.man | default(0) | int == 1
+                        and (h.ts | default({})).man | default(0) | float(0)
+                            >= (-(h.k | default(0) | float(0))) | int) }}
+      - if: "{{ knx_restore_override }}"
+        then:
+          - variables:
+              update_values:
+                win: knx
+                k: "{{ knx_live_helper.k }}"
+                man: 1
+                ts:
+                  man: "now"
+              drive_plan:
+                run: false
+              log_user: "the cover was moved by hand during the KNX restoration, the automation stands back"
+          - *apply_transition
+          - choose: []
+            default: !input auto_manual_action
+          - stop: "KNX ventilation: manual move during the restoration recorded"
       - if: >-
           {{ trigger.id | default('') != 't_knx_settle'
           and (knx_c.active or knx_live_pending or knx_contact_ended) }}
@@ -6504,6 +6542,13 @@ actions:
           helper_json: "{{ states(cover_status_helper) | from_json(default={}) }}"
           helper_state_force: "{{ helper_json.frc | default('non') }}"
           helper_state_manual: "{{ helper_json.man | default(0) | int == 1 }}"
+          # Manual override recorded inside this pending cycle (a movement command during the
+          # native restoration, see knx_restore_override above). Read before the release write:
+          # k still holds the negative cycle start, ts.man the time the move was recorded
+          knx_manual_in_cycle: >-
+            {{ helper_state_manual and helper_json.k | default(0) | float(0) < 0 and
+               (helper_json.ts | default({})).man | default(0) | float(0)
+               >= (-(helper_json.k | float(0))) | int }}
           state_resident: >-
             {{ (helper_json.res | default(0) | int == 1)
                if (resident_sensor != [] and states(resident_sensor) in invalid_states)
@@ -6582,7 +6627,9 @@ actions:
           # Same ownership clauses as the Force Pause release (BRANCH 8a). The force term reads
           # live_force because helper_json.frc was replaced by it above, so effective_state used
           # it too; the release reads helper_state_force for the same reason. The manual-override
-          # clause is KNX-only, and lockout still wins over it. Parity: tests/test_knx_ventilation.py
+          # clause is KNX-only, and lockout still wins over it. A manual override from inside this
+          # cycle blocks regardless of the ventilation flag: the restoration was overridden on
+          # purpose. Parity: tests/test_knx_ventilation.py
           knx_will_drive: >-
             {{ target_condition_ok and not is_paused and
                (reconcile_state != 'cls' or closing_target_owned or
@@ -6590,11 +6637,11 @@ actions:
                (reconcile_state != 'opn' or is_opening_scheduled or
                 live_force == 'opn') and
                (reconcile_state == 'lock' or live_force != 'non' or
-                not (helper_state_manual and override_flags.ventilation)) }}
+                not ((helper_state_manual and override_flags.ventilation) or knx_manual_in_cycle)) }}
       - variables:
           drive_plan: "{{ dict(state_targets[knx_resume_state], run=knx_will_drive) }}"
           update_values: {}
-          log_user: "KNX ventilation is over; current automatic target: {{ state_labels[knx_resume_state] }}"
+          log_user: "KNX ventilation is over; {{ 'moved by hand during the restoration, the automation stands back' if knx_manual_in_cycle and not knx_will_drive else 'current automatic target: ' ~ state_labels[knx_resume_state] }}"
       - *apply_transition
       - stop: "KNX ventilation: settled cycle reconciled"
 

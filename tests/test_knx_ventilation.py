@@ -870,6 +870,7 @@ def test_resume_and_pause_release_share_the_drive_semantics(
         "target_condition_ok": condition_ok, "is_paused": paused,
         "closing_target_owned": closing_owned, "is_opening_scheduled": opening_scheduled,
         "helper_state_manual": False, "override_flags": {"ventilation": False},
+        "knx_manual_in_cycle": False,
         "resume_state": state, "reconcile_state": state,
         "helper_state_force": force, "live_force": force,
     }
@@ -884,6 +885,7 @@ def test_resume_keeps_the_manual_override_lockout_clause(state, expected):
         "target_condition_ok": True, "is_paused": False, "closing_target_owned": True,
         "is_opening_scheduled": True, "helper_state_manual": True,
         "override_flags": {"ventilation": True}, "reconcile_state": state, "live_force": "non",
+        "knx_manual_in_cycle": False,
     }
     assert World().render(knx, values) is expected
     values["helper_state_manual"] = False
@@ -1000,6 +1002,182 @@ def test_resume_manual_override_blocks_without_a_force():
     world.begin_cycle()
     world.release()
     assert world.positions == []
+
+
+def _button_during_restoration(world):
+    """Window closed at 100 s, the actuator starts restoring the closed position (position
+    feedback only), 3 s later the wall button raises the cover again: HA reports 'opening'.
+    Every change runs the immediate t_knx_feedback trigger, as in Home Assistant."""
+    world.event("cover.test", "open", 102, {"current_position": 97})
+    world.event("cover.test", "opening", 103, {"current_position": 99})
+    world.event("cover.test", "open", 104, {"current_position": 98})
+
+
+def test_wall_button_during_native_restoration_is_manual_and_release_stands_back():
+    """Live report: the door closed, KNX began restoring the closed position, the wall button
+    raised the cover again 3 s later - and the release drove it down after the restore delay."""
+    world = World(base="cls")
+    world.begin_cycle(night_open=False)
+    _button_during_restoration(world)
+    assert world.helper["man"] == 1
+    assert world.helper["ts"]["man"] == int(world.start + 103)
+    assert world.helper["win"] == "knx"
+    assert world.helper["k"] < 0
+    # the settle comes before the regular detection (60 s standstill after 104 s = 164 s)
+    assert world.deadline == world.start + 160
+    values = world.release()
+    assert values["knx_manual_in_cycle"] is True
+    assert world.positions == []
+    assert world.helper["win"] == "cls"
+    assert world.helper["man"] == 1
+    assert "moved by hand" in values["log_user"]
+    late = SimpleNamespace(
+        id="t_manual_position", attribute="current_position", entity_id="cover.test",
+        from_state=State("cover.test", "opening", world.start + 103, {"current_position": 99}),
+        to_state=State("cover.test", "open", world.start + 104, {"current_position": 98}),
+    )
+    world.time = world.start + 164
+    world.invoke({"sequence": [PRE, {"choose": [MANUAL]}]}, late)
+    assert world.positions == []
+    assert world.helper["man"] == 1
+    assert world.helper["ts"]["man"] == int(world.start + 103)
+
+
+def test_native_restoration_feedback_is_not_recorded_as_manual():
+    world = World(base="cls")
+    world.begin_cycle()  # the morning opening became due while the window was open
+    world.event("cover.test", "open", 102, {"current_position": 97})
+    world.restore(at=130)
+    assert world.helper["man"] == 0
+    world.release()
+    assert world.positions == [100]
+
+
+def test_movement_command_while_a_contact_is_open_is_not_recorded():
+    world = World()
+    world.event("binary_sensor.window", "on", 1)
+    world.event("cover.test", "opening", 5, {"current_position": 40})
+    assert world.helper["man"] == 0
+
+
+def test_movement_command_reported_before_the_closure_is_not_recorded():
+    world = World()
+    world.event("binary_sensor.window", "on", 1)
+    world.event("binary_sensor.window", "off", 100)
+    world.time = world.start + 101  # a queued feedback run of an earlier report
+    early = SimpleNamespace(
+        id="t_knx_feedback", entity_id="cover.test",
+        from_state=State("cover.test", "open", world.start + 49, {"current_position": 50}),
+        to_state=State("cover.test", "opening", world.start + 50, {"current_position": 60}),
+    )
+    world.invoke(PRE, early)
+    assert world.helper["man"] == 0
+
+
+def test_movement_command_with_an_invalid_contact_is_not_recorded():
+    world = World(base="cls")
+    world.begin_cycle(night_open=False)
+    world.put("binary_sensor.window", "unavailable", at=102)
+    world.event("cover.test", "opening", 103, {"current_position": 99})
+    assert world.helper["man"] == 0
+
+
+def test_stale_travel_of_an_earlier_command_is_not_recorded():
+    """An upward travel started before the cycle keeps reporting 'opening' after the closure,
+    but it entered 'opening' before the closure - only a new command re-enters it."""
+    world = World(base="cls")
+    world.put("cover.test", "opening", at=0.5, attributes={"current_position": 20})
+    world.event("binary_sensor.window", "on", 1)
+    world.event("cover.test", "opening", 10, {"current_position": 50})
+    world.event("binary_sensor.window", "off", 100)
+    world.event("cover.test", "opening", 103, {"current_position": 80})
+    world.event("cover.test", "open", 110, {"current_position": 100})
+    assert world.helper["man"] == 0
+
+
+def test_upward_press_shortly_after_a_cca_closing_is_recorded():
+    """CCA closed the cover at 0 s, the door was open 40-70 s, the wall button raised the cover
+    at 75 s - inside CCA's drive window, but a new command, not CCA's own travel."""
+    world = World(base="cls")
+    helper = world.helper
+    helper["d"] = int(world.start)
+    world.set_helper(helper, world.start)
+    world.event("binary_sensor.window", "on", 40)
+    world.event("cover.test", "open", 45, {"current_position": 100})
+    world.event("binary_sensor.window", "off", 70)
+    world.event("cover.test", "open", 72, {"current_position": 97})
+    world.event("cover.test", "opening", 75, {"current_position": 99})
+    world.event("cover.test", "open", 76, {"current_position": 98})
+    assert world.helper["man"] == 1
+    assert world.deadline == world.start + 130
+    world.release()
+    assert world.positions == []
+
+
+def test_downward_command_or_restoration_reported_as_moving_is_not_recorded():
+    """Some installations report the native restoration itself as 'closing' (e.g. a direction
+    status on the movement group address): indistinguishable from a downward button press."""
+    world = World(base="opn")
+    world.begin_cycle()
+    world.event("cover.test", "closing", 103, {"current_position": 40})
+    world.restore(at=130)
+    assert world.helper["man"] == 0
+    world.release()
+    assert world.positions == [100]
+
+
+def test_awnings_keep_the_previous_behavior():
+    world = World(base="cls")
+    world.variable_overrides["is_awning"] = True
+    world.begin_cycle(night_open=False)
+    world.event("cover.test", "opening", 103, {"current_position": 99})
+    assert world.helper["man"] == 0
+
+
+def test_custom_position_sensor_setups_use_the_cover_state():
+    world = World(base="cls")
+    world.variable_overrides.update(position_source="custom_sensor", custom_position_sensor="sensor.pos")
+    world.put("sensor.pos", "0", at=-1000)
+    world.begin_cycle(night_open=False)
+    world.put("sensor.pos", "97", at=102)
+    world.event("cover.test", "opening", 103, {"current_position": 99})
+    assert world.helper["man"] == 1
+
+
+def test_manual_override_from_before_the_cycle_keeps_the_ventilation_flag_semantics():
+    world = World(base="opn", manual=1)
+    world.begin_cycle()
+    world.restore()
+    values = world.release()
+    assert values["knx_manual_in_cycle"] is False
+    assert world.positions == [100]
+
+
+def test_active_force_beats_a_manual_override_from_the_cycle():
+    world = World(base="cls")
+    world.variable_overrides["auto_up_force"] = "input_boolean.force_open"
+    world.begin_cycle(night_open=False)
+    _button_during_restoration(world)
+    world.put("input_boolean.force_open", "on", at=110)
+    world.release()
+    assert world.positions == [100]
+
+
+@pytest.mark.parametrize("state,force,expected", [
+    ("cls", "non", False), ("opn", "non", False), ("vnt", "non", False), ("shd", "non", False),
+    ("lock", "non", True), ("cls", "opn", True), ("opn", "cls", True),
+])
+def test_manual_override_from_the_cycle_blocks_the_release_except_lockout_and_force(
+    state, force, expected,
+):
+    knx = _find_variable(RESUME, "knx_will_drive")
+    values = {
+        "target_condition_ok": True, "is_paused": False, "closing_target_owned": True,
+        "is_opening_scheduled": True, "helper_state_manual": True,
+        "override_flags": {"ventilation": False}, "reconcile_state": state, "live_force": force,
+        "knx_manual_in_cycle": True,
+    }
+    assert World().render(knx, values) is expected
 
 
 @pytest.mark.parametrize("age,logs", [(300, False), (601, True)])
